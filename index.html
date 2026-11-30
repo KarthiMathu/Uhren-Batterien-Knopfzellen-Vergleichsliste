@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Uhrenbatterien – Vergleichstabelle</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--tx:#1b1f24;--mu:#666e78;--ac:#0b6bcb;--hi:#fff2b3;--bd:#dde1e6}
+@media (prefers-color-scheme:dark){:root{--bg:#14171a;--card:#1d2125;--tx:#e8eaed;--mu:#9aa3ad;--ac:#5aa9ff;--hi:#5a4a00;--bd:#30363d}}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--tx);padding:16px;max-width:900px;margin-inline:auto}
+h1{font-size:1.4rem;margin:.2em 0 .6em}
+input[type=search]{width:100%;padding:14px;font-size:1.1rem;border:1px solid var(--bd);border-radius:10px;background:var(--card);color:var(--tx)}
+.info{color:var(--mu);font-size:.9rem;margin:.6em 0}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:12px;margin:12px 0}
+.card h2{margin:0 0 8px;font-size:1.1rem}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
+.cell{border:1px solid var(--bd);border-radius:8px;padding:6px 10px}
+.cell small{display:block;color:var(--mu);font-size:.75rem}
+.cell.hit{background:var(--hi)}
+details{margin-top:20px}
+textarea{width:100%;min-height:180px;font:13px monospace;background:var(--card);color:var(--tx);border:1px solid var(--bd);border-radius:8px;padding:8px}
+button{padding:10px 16px;border:0;border-radius:8px;background:var(--ac);color:#fff;font-size:1rem;margin:6px 6px 0 0;cursor:pointer}
+button.sec{background:var(--mu)}
+</style>
+</head>
+<body>
+<h1>🔋 Uhrenbatterien – Vergleich</h1>
+<input type="search" id="q" placeholder="Batterie-Nr. eingeben, z. B. 377 oder SR626SW" autofocus>
+<div class="info" id="info"></div>
+<div id="out"></div>
+
+<details>
+<summary>Eigene Tabelle einfügen / bearbeiten</summary>
+<p class="info">Format: Spalten mit <b>;</b> getrennt, erste Zeile = Kopfzeile. Mehrere Nummern in einer Zelle mit <b>/</b> trennen (z. B. <code>SR626SW / 377</code>).</p>
+<textarea id="csv"></textarea><br>
+<button id="apply">Übernehmen</button>
+<button class="sec" id="reset">Zurücksetzen</button>
+
+<h3>Datenbank</h3>
+<div>
+<button id="expCsv">⬇ Export CSV</button>
+<button id="expJson">⬇ Export JSON</button>
+</div>
+<div style="margin-top:10px">
+<input type="file" id="file" accept=".csv,.json,.txt,.tsv">
+<select id="mode" style="padding:8px;margin-top:6px">
+<option value="replace">Import: Ersetzen</option>
+<option value="merge">Import: Zusammenführen (nach Type)</option>
+</select>
+</div>
+<div class="info" id="msg"></div>
+</details>
+
+<script>
+// ===== BEISPIELDATEN – bitte mit deiner eigenen Tabelle ersetzen/prüfen =====
+const DEFAULT_CSV = `Type;RENATA;MAXWELL;VARTA;RAYOVAC;DURACELL;SEIKO;Ø / h (mm)
+321;321;SR616SW;V321;321;D321;SB-AL;6,8 / 1,65
+364;364;SR621SW;V364;364;D364;SB-AG;6,8 / 2,1
+371;371;SR920SW;V371;371;D371;SB-AR;9,5 / 2,1
+373;373;SR916SW;V373;373;D373;SB-AS;9,5 / 1,6
+376;376;SR626W;V376;376;D376;SB-AW;6,8 / 2,6
+377;377;SR626SW;V377;377;D377;SB-AW;6,8 / 2,6
+395;395;SR927SW;V395;395;D395;SB-AK;9,5 / 2,7
+399;399;SR927W;V399;399;D399;SB-AK;9,5 / 2,7
+357;357 / 303;SR44W / SR44SW;V357;357;D357;SB-B9;11,6 / 5,4`;
+
+const KEY = 'uhrenbatterien_csv';
+let header = [], rows = [];
+
+const norm = s => s.toLowerCase().replace(/[^a-z0-9äöü]/g, '');
+const tokens = cell => cell.split(/[\/,]/).map(t => t.trim()).filter(Boolean);
+
+function parse(csv){
+  const lines = csv.split(/\r?\n/).filter(l => l.trim());
+  header = lines.shift().split(';').map(s => s.trim());
+  rows = lines.map(l => l.split(';').map(s => s.trim()));
+}
+function load(){
+  let csv = DEFAULT_CSV;
+  try { csv = localStorage.getItem(KEY) || DEFAULT_CSV; } catch(e){}
+  document.getElementById('csv').value = csv;
+  parse(csv);
+}
+function esc(s){ return s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+function search(){
+  const raw = document.getElementById('q').value.trim();
+  const q = norm(raw);
+  const out = document.getElementById('out'), info = document.getElementById('info');
+  if(!q){ out.innerHTML=''; info.textContent = rows.length + ' Typen in der Tabelle.'; return; }
+
+  const lastCol = header.length - 1; // Ø/h-Spalte wird nicht durchsucht
+  const hitCols = r => {
+    const exact = [], part = [];
+    r.slice(0, lastCol).forEach((cell, i) => {
+      tokens(cell).forEach(t => {
+        const n = norm(t);
+        if(n === q) exact.push(i);
+        else if(n.includes(q)) part.push(i);
+      });
+    });
+    return {exact, part};
+  };
+
+  let found = rows.map(r => ({r, h: hitCols(r)})).filter(x => x.h.exact.length);
+  let mode = 'exakt';
+  if(!found.length){
+    found = rows.map(r => ({r, h: hitCols(r)})).filter(x => x.h.part.length);
+    mode = 'ähnlich';
+  }
+  if(!found.length){ out.innerHTML=''; info.textContent = 'Nichts gefunden für „' + raw + '“.'; return; }
+  info.textContent = found.length + ' Treffer (' + mode + ').';
+
+  out.innerHTML = found.map(({r, h}) => {
+    const hits = new Set([...h.exact, ...h.part]);
+    const cells = header.map((name, i) =>
+      `<div class="cell ${hits.has(i)?'hit':''}"><small>${esc(name)}</small>${esc(r[i] || '–')}</div>`
+    ).join('');
+    return `<div class="card"><h2>Typ ${esc(r[0])}</h2><div class="grid">${cells}</div></div>`;
+  }).join('');
+}
+
+document.getElementById('q').addEventListener('input', search);
+document.getElementById('apply').onclick = () => {
+  const v = document.getElementById('csv').value;
+  try { localStorage.setItem(KEY, v); } catch(e){}
+  parse(v); search();
+};
+document.getElementById('reset').onclick = () => {
+  try { localStorage.removeItem(KEY); } catch(e){}
+  load(); search();
+};
+
+// ===== Import / Export =====
+const msg = t => document.getElementById('msg').textContent = t;
+function currentCsv(){ return [header.join(';'), ...rows.map(r => r.join(';'))].join('\n'); }
+function save(csv){
+  try { localStorage.setItem(KEY, csv); } catch(e){}
+  document.getElementById('csv').value = csv;
+  parse(csv); search();
+}
+function download(name, text, type){
+  const blob = new Blob([text], {type});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+document.getElementById('expCsv').onclick = () => {
+  download('uhrenbatterien.csv', '\ufeff' + currentCsv(), 'text/csv;charset=utf-8');
+  msg('CSV exportiert (' + rows.length + ' Zeilen).');
+};
+document.getElementById('expJson').onclick = () => {
+  const data = rows.map(r => Object.fromEntries(header.map((h, i) => [h, r[i] || ''])));
+  download('uhrenbatterien.json', JSON.stringify(data, null, 2), 'application/json');
+  msg('JSON exportiert (' + rows.length + ' Zeilen).');
+};
+function toCsv(text, filename){
+  text = text.replace(/^\ufeff/, '').trim();
+  if(/\.json$/i.test(filename) || /^[\[{]/.test(text)){
+    let d = JSON.parse(text);
+    if(!Array.isArray(d)) d = d.rows || d.data || [];
+    if(!d.length) throw new Error('JSON leer');
+    if(Array.isArray(d[0])) return d.map(r => r.join(';')).join('\n');
+    const h = Object.keys(d[0]);
+    return [h.join(';'), ...d.map(o => h.map(k => String(o[k] ?? '').replace(/;/g, ',')).join(';'))].join('\n');
+  }
+  const first = text.split(/\r?\n/)[0];
+  if(first.includes(';')) return text;
+  if(first.includes('\t')) return text.replace(/\t/g, ';');
+  return text.replace(/,/g, ';');
+}
+document.getElementById('file').addEventListener('change', e => {
+  const f = e.target.files[0]; if(!f) return;
+  const rd = new FileReader();
+  rd.onload = () => {
+    try{
+      const csv = toCsv(String(rd.result), f.name);
+      if(document.getElementById('mode').value === 'merge'){
+        const oldH = header.slice(), oldR = rows.slice();
+        parse(csv);
+        const map = new Map(oldR.map(r => [norm(r[0]), r]));
+        rows.forEach(r => map.set(norm(r[0]), r));
+        const merged = [...map.values()];
+        header = oldH;
+        save([oldH.join(';'), ...merged.map(r => r.join(';'))].join('\n'));
+        msg('Zusammengeführt: ' + merged.length + ' Zeilen.');
+      } else {
+        save(csv);
+        msg('Importiert: ' + rows.length + ' Zeilen.');
+      }
+    }catch(err){ msg('Fehler beim Import: ' + err.message); }
+    e.target.value = '';
+  };
+  rd.readAsText(f, 'utf-8');
+});
+load(); search();
+</script>
+</body>
+</html>
